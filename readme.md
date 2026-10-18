@@ -6,8 +6,9 @@ copy .env.example .env
 python pull.py
 ```
 
-```bash
+
 # Linux / macOS
+```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
