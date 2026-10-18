@@ -399,3 +399,8 @@ FodyWeavers.xsd
 
 # JetBrains Rider
 *.sln.iml
+
+# pull-ctfd
+.env
+challenges/
+__pycache__/
