@@ -1,6 +1,6 @@
 """Pull challenges from a CTFd instance into this repo's challenge folder format.
 
-Each challenge becomes challenges/<slug>/ with prompt.txt plus the attachment files,
+Each challenge becomes challenges/<Category>/<slug>/ with prompt.txt plus the attachment files,
 exactly like a hand-made challenge (see README-challenge-format.md). Read-only: it never
 submits flags. The only optional write is unlocking free hints, and only when asked.
 """
@@ -23,6 +23,18 @@ RESERVED = re.compile(r"^(prompt\.txt|\[(Solved|Unsolved)\].*)$", re.I)
 def slugify(name: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
     return slug or "challenge"
+
+
+def category_folder(name: str) -> str:
+    """A filesystem-safe folder name for a category, keeping its original casing.
+
+    e.g. "Crypto" -> "Crypto", "Web Exploitation" -> "Web Exploitation",
+    a missing/blank category -> "Uncategorized".
+    """
+    # Drop characters that are illegal in Windows paths; collapse whitespace.
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", (name or "").strip())
+    name = re.sub(r"\s+", " ", name).strip(" .")
+    return name or "Uncategorized"
 
 
 def safe_filename(name: str) -> str:
@@ -125,18 +137,54 @@ class CTFd:
 
     # ---- pulling one challenge ---------------------------------------------------------
 
+    @staticmethod
+    def _relocate_stale(out_dir, slug, target):
+        """Move an existing copy of this challenge that lives under a different category.
+
+        A challenge whose category changed on CTFd was previously pulled into
+        challenges/<OldCategory>/<slug>/. Find any such folder and move it to the new
+        <target> so edits/files aren't orphaned, instead of leaving a duplicate behind.
+        """
+        target = Path(target)
+        out = Path(out_dir)
+        if not out.is_dir():
+            return
+        for existing in out.glob(f"*/{slug}"):
+            if not existing.is_dir() or existing.resolve() == target.resolve():
+                continue
+            if target.exists():
+                # Target already populated (e.g. a genuine same-name challenge in the new
+                # category); leave the old copy alone rather than clobbering anything.
+                return
+            target.parent.mkdir(parents=True, exist_ok=True)
+            existing.rename(target)
+            try:
+                existing.parent.rmdir()   # drop the old category folder if now empty
+            except OSError:
+                pass
+            return
+
     def pull(self, cid, out_dir, unlock_free_hints=False, force=False):
-        """Write challenges/<slug>/. Returns the folder, or None if the challenge is gone."""
+        """Write challenges/<Category>/<slug>/. Returns the folder, or None if gone."""
         data = self.challenge(cid)
         if not data:
             return None
-        folder = Path(out_dir) / slugify(data.get("name", str(cid)))
+        slug = slugify(data.get("name", str(cid)))
+        folder = Path(out_dir) / category_folder(data.get("category")) / slug
+        self._relocate_stale(out_dir, slug, folder)
         folder.mkdir(parents=True, exist_ok=True)
 
         names = []
         for url in data.get("files", []) or []:
             saved = self._download(url, folder)
             if saved:
+                names.append(saved)
+
+        # Images embedded in the description (e.g. <img src="...">) aren't listed in
+        # "files", but they're sometimes the actual challenge data — grab them too.
+        for src in self._description_images(data.get("description", "")):
+            saved = self._save_image(src, folder)
+            if saved and saved not in names:
                 names.append(saved)
 
         hints = self._hints(data, unlock_free_hints)
@@ -211,3 +259,46 @@ class CTFd:
         name = safe_filename(Path(urlparse(full).path).name)
         (dest / name).write_bytes(r.content)
         return name
+
+    @staticmethod
+    def _description_images(html):
+        """URLs/data-URIs of <img src="..."> in a description, in order, de-duplicated."""
+        if not html:
+            return []
+        seen, out = set(), []
+        for src in re.findall(r'(?is)<img[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']', html):
+            src = src.strip()
+            if src and src not in seen:
+                seen.add(src)
+                out.append(src)
+        return out
+
+    def _save_image(self, src, dest):
+        """Save one embedded image (http/relative URL or a data: URI). Returns its filename."""
+        if src.lower().startswith("data:"):
+            return self._save_data_uri(src, dest)
+        return self._download(src, dest)
+
+    @staticmethod
+    def _save_data_uri(src, dest):
+        import base64
+        import mimetypes
+        m = re.match(r"(?is)data:([^;,]*)(;base64)?,(.*)", src)
+        if not m:
+            return None
+        mime, is_b64, payload = m.group(1), bool(m.group(2)), m.group(3)
+        try:
+            from urllib.parse import unquote_to_bytes
+            raw = base64.b64decode(payload) if is_b64 else unquote_to_bytes(payload)
+        except Exception:
+            return None
+        ext = mimetypes.guess_extension((mime or "").strip()) or ".img"
+        # Pick a non-clashing name: embedded-image.png, embedded-image-2.png, ...
+        name = safe_filename(f"embedded-image{ext}")
+        stem, suffix = Path(name).stem, Path(name).suffix
+        candidate, i = name, 1
+        while (dest / candidate).exists():
+            i += 1
+            candidate = f"{stem}-{i}{suffix}"
+        (dest / candidate).write_bytes(raw)
+        return candidate

@@ -4,8 +4,9 @@
     python pull.py --url https://ctf.example --token XXXX
     python pull.py --out challenges --unlock-free-hints
 
-Each challenge becomes challenges/<slug>/ with prompt.txt + its files, ready for
-    python run.py .\\challenges\\<slug>
+Each challenge becomes challenges/<Category>/<slug>/ with prompt.txt + its files
+(grouped by category, e.g. challenges/Crypto/<slug>/), ready for
+    python run.py .\\challenges\\<Category>\\<slug>
 
 Re-runnable: it adds new challenges and files, and by default won't overwrite a prompt.txt
 you edited by hand (use --force to regenerate prompts).
@@ -56,7 +57,7 @@ def main():
             continue
         if folder:
             pulled += 1
-            print(f"  {str(c.get('category', '?')):12} {c.get('name', '?'):40} -> {folder.name}")
+            print(f"  {str(c.get('category', '?')):12} {c.get('name', '?'):40} -> {folder.relative_to(out)}")
     print(f"\nPulled {pulled} challenge(s) into {out}/")
     print(f"Solve one with:  python run.py {out}{os.sep}<slug>")
 
